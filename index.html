@@ -1,0 +1,477 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>回収見積・帳票（完全Web統合/A5横単票）</title>
+<style>
+  :root { --w: 210mm; --h: 148mm; --ui: 13px; }
+  html, body { height: 100%; }
+  body { margin: 0; font-family: "Yu Mincho", "Hiragino Mincho ProN", "MS PMincho", serif; background:#f7f7f7; }
+  header { position: sticky; top: 0; z-index: 1000; background: #fff; border-bottom: 1px solid #ddd; padding: 10px; display:flex; gap:10px; align-items:center; flex-wrap: wrap; }
+  header h1 { font-size: 16px; margin: 0 8px 0 0; }
+  header .row { display:flex; gap:8px; align-items:center; }
+  select, input[type="text"], input[type="number"], input[type="date"], button, textarea { font-size: var(--ui); padding: 6px 8px; }
+  button { border:1px solid #777; background:#fff; border-radius:6px; cursor:pointer; }
+  button:hover { background:#f0f0f0; }
+
+  main { padding: 10px; display: grid; grid-template-columns: 1fr; gap: 12px; }
+
+  /* ページ/帳票 */
+  .page-wrap { display:flex; justify-content:center; }
+  .page { width: var(--w); height: var(--h); position: relative; background:#fff; box-shadow: 0 4px 20px rgba(0,0,0,.12); }
+  #bg_img { position:absolute; inset:0; width:100%; height:100%; object-fit: contain; z-index: 0; }
+  .overlay { position:absolute; inset:0; z-index: 1; }
+  .field { position:absolute; min-width: 24mm; min-height: 6mm; padding: 1mm 2mm; font-size: 12pt; line-height: 1.2; background: transparent; border: 1px dashed transparent; user-select: text; }
+  .field[contenteditable="true"]:hover { border-color: rgba(0,0,0,.25); backdrop-filter: contrast(1.01); }
+  .selected { outline: 2px solid #0a58ca; }
+  .sig-box { position:absolute; width: 100mm; height: 30mm; border: 1.5px dashed rgba(0,0,0,.45); background: rgba(255,255,255,.6); }
+  .sig-tools { display:flex; gap:6px; margin-top:6px; }
+  .sigpad { width: 260px; height: 100px; border:1px dashed #777; background:#fff; touch-action:none; }
+  .name-uline { display:inline; text-decoration: underline; text-underline-offset: 3px; }
+
+  /* 入力タブ */
+  .tabs { display:flex; gap:8px; flex-wrap:wrap; }
+  .tab-btn { border:1px solid #bbb; background:#fff; border-radius:6px; padding:6px 10px; cursor:pointer; }
+  .tab-btn.active { background:#0d6efd; border-color:#0d6efd; color:#fff; }
+  .tab { display:none; background:#fff; border:1px solid #e5e5e5; border-radius:8px; padding:10px; }
+  .tab.show { display:block; }
+
+  table { width:100%; border-collapse: collapse; }
+  th, td { border:1px solid #000; padding:6px 8px; text-align:left; }
+  th.center, td.center { text-align:center; }
+  input.num { width: 92px; text-align:right; }
+  input.textwide, textarea.textwide { width:100%; box-sizing:border-box; }
+  .total { background:#eee; font-weight:700; }
+
+  @media print {
+    header, .noprint, .tab, .tabs { display:none !important; }
+    body { background:#fff; }
+    .page { box-shadow:none; }
+    #bg_img { display:block; }
+    @page { size: A5 landscape; margin: 6mm; }
+    * { -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
+  }
+</style>
+<style>
+/* 署名モーダル */
+#sigModal { position: fixed; inset: 0; background: rgba(0,0,0,.45); display:none; align-items:center; justify-content:center; z-index: 3000; }
+#sigModal .box { background:#fff; padding:14px; border-radius:10px; box-shadow:0 10px 40px rgba(0,0,0,.35); width:min(95vw,1000px); }
+#sigModal h3 { margin:0 0 8px 0; font-size:16px; }
+#sigpad_full { width: 900px; height: 300px; max-width: 100%; border:1px dashed #777; background:#fff; touch-action:none; display:block; margin:10px 0; }
+#sigModal .row { display:flex; gap:8px; flex-wrap:wrap; }
+#sigModal button { padding:8px 12px; }
+
+/* 印刷時の白紙対策を強化 */
+@media print {
+  #bg_img { display:block !important; opacity:1 !important; visibility:visible !important; }
+  html, body { background:#fff !important; }
+}
+</style>
+</head>
+<body>
+  <header>
+    <h1>回収見積・帳票（Web一体型）</h1>
+    <div class="toolbar noprint">
+      <div class="row">
+        <label>背景（PNG/JPG）：</label>
+        <input id="bgFile" type="file" accept="image/png,image/jpeg" />
+        <button id="useSample" title="同梱ロゴを透過スタンプとして挿入">ロゴ挿入</button>
+      </div>
+      <div class="row">
+        <button id="printBtn">PDF印刷（この1枚）</button>
+        <button id="lockBtn">位置ロック/解除</button>
+        <button id="saveBtn">保存</button>
+        <button id="resetBtn">全クリア</button>
+        <span class="tiny">（自動保存ON / localStorage）</span>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <!-- 入力タブ群（単独ページ） -->
+    <div class="tabs noprint">
+      <button class="tab-btn active" data-tab="#tab-overview">概要</button>
+      <button class="tab-btn" data-tab="#tab-sanpai">産廃</button>
+      <button class="tab-btn" data-tab="#tab-kaden">家電リ</button>
+      <button class="tab-btn" data-tab="#tab-modori">戻り</button>
+      <button class="tab-btn" data-tab="#tab-summary">集計</button>
+      <button class="tab-btn" data-tab="#tab-forms">帳票（見積/請書/完了）</button>
+    </div>
+
+    <!-- 概要 -->
+    <section id="tab-overview" class="tab show noprint">
+      <table>
+        <tr><th style="width:140px">項目（B列）</th><th>値（E列）</th></tr>
+        <tr><td>宛名（客名）</td><td><input id="ov_to" class="textwide" placeholder="例）田中 太郎"></td></tr>
+        <tr><td>住所（作業場所）</td><td><input id="ov_addr" class="textwide"></td></tr>
+        <tr><td>案件/作業名</td><td><input id="ov_title" class="textwide"></td></tr>
+        <tr><td>日程（作業日）</td><td><input id="ov_work" type="date"></td></tr>
+        <tr><td>見積日</td><td><input id="ov_qdate" type="date"></td></tr>
+        <tr><td>有効期限</td><td><input id="ov_expire" type="date"></td></tr>
+        <tr><td>金額（提示額/請負額）</td><td><input id="ov_amount" type="number" class="num" value="0"></td></tr>
+        <tr><td>備考</td><td><textarea id="ov_note" class="textwide" rows="3"></textarea></td></tr>
+        <tr><td>会社情報</td><td>
+          <div style="display:grid; grid-template-columns:130px 1fr; gap:6px; align-items:center;">
+            <div>会社名</div><input id="co_name" class="textwide" value="株式会社SABIS">
+            <div>店舗名</div><input id="co_shop" class="textwide" value="買取大吉 船橋習志野4丁目店">
+            <div>住所</div><input id="co_address" class="textwide" value="〒274-0071 千葉県船橋市習志野4-2-4-101">
+            <div>TEL</div><input id="co_tel" class="textwide" value="TEL：047-411-9446">
+          </div>
+        </td></tr>
+      </table>
+    </section>
+
+    <!-- 産廃 -->
+    <section id="tab-sanpai" class="tab noprint">
+      <button onclick="addRow('sanpai')">＋行追加</button>
+      <table>
+        <thead><tr><th class="center">#</th><th class="center">L(cm)</th><th class="center">W</th><th class="center">H</th><th class="center">kg</th><th class="center">m³</th><th class="center">削除</th></tr></thead>
+        <tbody id="tb-sanpai"></tbody>
+        <tfoot><tr class="total"><td colspan="7" id="tf-sanpai"></td></tr></tfoot>
+      </table>
+    </section>
+
+    <!-- 家電リ -->
+    <section id="tab-kaden" class="tab noprint">
+      <button onclick="addRow('kaden')">＋行追加</button>
+      <table>
+        <thead><tr><th class="center">#</th><th class="center">品名</th><th class="center">L(cm)</th><th class="center">W</th><th class="center">H</th><th class="center">kg</th><th class="center">m³</th><th class="center">削除</th></tr></thead>
+        <tbody id="tb-kaden"></tbody>
+        <tfoot><tr class="total"><td colspan="8" id="tf-kaden"></td></tr></tfoot>
+      </table>
+    </section>
+
+    <!-- 戻り -->
+    <section id="tab-modori" class="tab noprint">
+      <button onclick="addRow('modori')">＋行追加</button>
+      <table>
+        <thead><tr><th class="center">#</th><th class="center">L(cm)</th><th class="center">W</th><th class="center">H</th><th class="center">kg</th><th class="center">m³</th><th class="center">削除</th></tr></thead>
+        <tbody id="tb-modori"></tbody>
+        <tfoot><tr class="total"><td colspan="7" id="tf-modori"></td></tr></tfoot>
+      </table>
+    </section>
+
+    <!-- 集計 -->
+    <section id="tab-summary" class="tab noprint">
+      <table>
+        <thead><tr><th>区分</th><th class="center">点数</th><th class="center">m³</th><th class="center">実重量(kg)</th></tr></thead>
+        <tbody id="sum-body"></tbody>
+        <tfoot><tr class="total"><td>合計</td><td id="sum-count"></td><td id="sum-m3"></td><td id="sum-kg"></td></tr></tfoot>
+      </table>
+      <div style="margin-top:8px">
+        <div id="fees"></div>
+        <div class="tiny">※産廃料＝産廃の実重量×80円／家電リ料＝点数×5,000円</div>
+      </div>
+    </section>
+
+    <!-- 帳票（見積/請書/完了）：プルダウンで表示切替＋枠の追加/削除 -->
+    <section id="tab-forms" class="tab noprint">
+      <div class="row" style="margin-bottom:8px; gap:8px; align-items:center; flex-wrap:wrap;">
+        <label>帳票：</label>
+        <select id="docKind">
+          <option value="quote">見積書</option>
+          <option value="uke">請書</option>
+          <option value="report">作業完了報告書</option>
+        </select>
+        <button id="addField">＋テキスト枠追加</button>
+        <button id="delField">選択枠を削除</button>
+        <span class="tiny">※作業名・宛名・作業日は概要から自動反映／枠はドラッグで配置・保存可</span>
+      </div>
+
+      <!-- 署名パッド（その場で署名→帳票へ貼付） -->
+      <div class="noprint" id="sigtools" style="margin:6px 0 10px;">
+        <div class="sig-tools">
+          <canvas id="sigpad" class="sigpad"></canvas>
+          <div style="display:flex; flex-direction:column; gap:6px;">
+            <div>
+              <button id="sigClear">クリア</button>
+              <button id="sigApply">帳票へ反映</button>
+            </div>
+            <div>
+              <button id="sigSave">署名を保存</button>
+              <button id="sigLoad">保存署名を呼出</button>
+            </div>
+            <small>※下の破線枠が署名欄です。反映後はドラッグで位置調整できます。</small>
+          </div>
+        </div>
+      </div>
+
+      <div class="page-wrap">
+        <div id="page" class="page">
+          <img id="bg_img" alt="" aria-hidden="true" />
+          <div id="overlay" class="overlay">
+            <!-- タイトル（帳票選択で自動切替） -->
+            <div class="field" id="f_title"   contenteditable="true" style="top: 10mm; left: 80mm; width:50mm; text-align:center; font-size: 20pt; font-weight:700; letter-spacing:.3em;">見　積　書</div>
+
+            <!-- 左上：お客様名（可変下線・自動「様」） -->
+            <div class="field" id="f_to" style="top: 8mm; left: 14mm;">
+              <span id="to_text" class="name-uline">＿＿＿＿＿＿＿＿＿＿＿＿ 様</span>
+            </div>
+
+            <!-- 日付（見積日/請書日/完了日など用途に応じて使用） -->
+            <div class="field" id="f_date"    contenteditable="true" style="top: 32mm; left: 145mm;">2025年11月9日</div>
+
+            <!-- ラベル＆値（作業名・作業場所・日程・金額） -->
+            <div class="field" id="f_label1"  contenteditable="true" style="top: 48mm; left: 14mm; width:35mm;">作 業 名 ：</div>
+            <div class="field" id="f_value1"  contenteditable="true" style="top: 48mm; left: 45mm; width:130mm;">（概要→案件/作業名）</div>
+
+            <div class="field" id="f_label2"  contenteditable="true" style="top: 58mm; left: 14mm; width:35mm;">作業場所：</div>
+            <div class="field" id="f_value2"  contenteditable="true" style="top: 58mm; left: 45mm; width:130mm;">（概要→住所）</div>
+
+            <div class="field" id="f_label3"  contenteditable="true" style="top: 68mm; left: 14mm; width:35mm;">日　　程：</div>
+            <div class="field" id="f_value3"  contenteditable="true" style="top: 68mm; left: 45mm; width:90mm;">（概要→日程）</div>
+
+            <div class="field" id="f_label4"  contenteditable="true" style="top: 78mm; left: 14mm; width:35mm;">金　　額：</div>
+            <div class="field" id="f_value4"  contenteditable="true" style="top: 78mm; left: 45mm; width:60mm; font-weight:700;">¥0.-（税込）</div>
+
+            <!-- 備考や注意書き（必要に応じて手編集OK） -->
+            <div class="field" id="f_notes"   contenteditable="true" style="top: 92mm; left: 14mm; width:170mm; font-size: 10pt;">
+※処分品は、可能な限りリユース・リサイクルをさせていただきます。<br/>
+※作業時にお見積り内容と異なる場合は、その都度ご相談をさせていただきます。
+            </div>
+
+            <!-- 会社情報（概要から引用） -->
+            <div class="field" id="f_company" contenteditable="true" style="top: 20mm; left: 14mm; width:90mm; line-height:1.4;">
+株式会社SABIS<br/>買取大吉 船橋習志野4丁目店 内<br/>〒274-0071 千葉県船橋市習志野4-2-4-101<br/>TEL：047-411-9446
+            </div>
+
+            <!-- 署名枠／ロゴ（ドラッグで配置可能） -->
+            <div class="sig-box" id="sig_box" style="top: 110mm; left: 14mm;"></div>
+            <img id="sig_img" alt="署名画像" style="position:absolute; top: 111mm; left: 16mm; max-width: 96mm; max-height: 28mm;" />
+            <img id="logo_img" alt="ロゴ" style="position:absolute; top: 8mm; left: 110mm; width:18mm; height:auto; opacity:.95;" />
+
+            <!-- 署名ラベルと署名ライン（視覚的な記入欄） -->
+            <div class="field" id="f_siglabel" style="top: 106mm; left: 14mm; width:18mm;">ご署名：</div>
+            <div id="sig_line" style="position:absolute; top: 126mm; left: 16mm; width: 96mm; border-bottom: 1px solid #000;"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+    <!-- 署名モーダル本体 -->
+  <div id="sigModal">
+    <div class="box">
+      <h3>署名（全画面）</h3>
+      <canvas id="sigpad_full"></canvas>
+      <div class="row">
+        <button id="sigFullClear">クリア</button>
+        <button id="sigFullApply">反映</button>
+        <button id="sigFullCancel">キャンセル</button>
+      </div>
+      <small>指またはスタイラスでお書きください。反映で帳票の署名欄に自動配置されます。</small>
+    </div>
+  </div>
+</main>
+
+<script>
+// ========== 基本ユーティリティ ==========
+const $ = (q) => document.querySelector(q);
+const $$ = (q) => document.querySelectorAll(q);
+const page = $('#page');
+const overlay = $('#overlay');
+const bgImg = $('#bg_img');
+const docSel = document.getElementById('docKind');
+let locked = false;
+const LS_PREFIX = 'rcvapp_';
+const KEY = (name)=> LS_PREFIX + (docSel?docSel.value:'quote') + '_' + name; // 帳票別に保存
+
+// ========== 概要 入出力 ==========
+const ov = {
+  to: $('#ov_to'), addr: $('#ov_addr'), title: $('#ov_title'), work: $('#ov_work'),
+  qdate: $('#ov_qdate'), expire: $('#ov_expire'), amount: $('#ov_amount'), note: $('#ov_note'),
+  co_name: $('#co_name'), co_shop: $('#co_shop'), co_address: $('#co_address'), co_tel: $('#co_tel')
+};
+function saveOverview(){
+  const data = Object.fromEntries(Object.entries(ov).map(([k,el])=>[k, el.value]));
+  localStorage.setItem(LS_PREFIX+'overview', JSON.stringify(data));
+  autofillDoc(); buildSummary(); // 連動
+}
+function loadOverview(){
+  const raw = localStorage.getItem(LS_PREFIX+'overview');
+  if(!raw) return;
+  const data = JSON.parse(raw);
+  Object.entries(ov).forEach(([k,el])=>{ if(data[k]!==undefined) el.value = data[k]; });
+}
+$$('#tab-overview input, #tab-overview textarea').forEach(el=> el.addEventListener('input', saveOverview));
+loadOverview();
+
+// ========== シート（産廃/家電リ/戻り） ==========
+const SHEETS = { sanpai: 'tb-sanpai', kaden: 'tb-kaden', modori: 'tb-modori' };
+const FOOT  = { sanpai: 'tf-sanpai',  kaden: 'tf-kaden',  modori: 'tf-modori' };
+const APPLIANCES = ['冷蔵庫','洗濯機','テレビ','エアコン','電子レンジ','掃除機','乾燥機','照明','パソコン','プリンター'];
+
+function loadRows(name){ return JSON.parse(localStorage.getItem(LS_PREFIX+name) || '[]'); }
+function saveRows(name, rows){ localStorage.setItem(LS_PREFIX+name, JSON.stringify(rows)); buildSummary(); }
+function m3(L,W,H){ const l=+L||0, w=+W||0, h=+H||0; return (l*w*h)/1_000_000; }
+
+function addRow(name){
+  const rows = loadRows(name);
+  rows.push(name==='kaden' ? {item:'冷蔵庫',L:'',W:'',H:'',kg:'',m3:''} : {L:'',W:'',H:'',kg:'',m3:''});
+  saveRows(name, rows); renderSheet(name);
+}
+function delRow(name, idx){ const rows = loadRows(name); rows.splice(idx,1); saveRows(name, rows); renderSheet(name); }
+
+function renderSheet(name){
+  const tbody = document.getElementById(SHEETS[name]); if(!tbody) return; tbody.innerHTML = '';
+  const rows = loadRows(name); let total=0, totalKg=0;
+  rows.forEach((r,i)=>{
+    const v = m3(r.L,r.W,r.H); r.m3 = (v||0).toFixed(3); total += v||0; totalKg += (+r.kg||0);
+    const tr = document.createElement('tr');
+    if(name==='kaden'){
+      const opts = APPLIANCES.map(x=>`<option ${r.item===x?'selected':''}>${x}</option>`).join('');
+      tr.innerHTML = `
+        <td class='center'>${i+1}</td>
+        <td><select onchange="upd('${name}',${i},'item',this.value)">${opts}</select></td>
+        <td><input class='num' value='${r.L||''}' onkeydown="nx(event,this,'W')" onchange="upd('${name}',${i},'L',this.value)"></td>
+        <td><input class='num' value='${r.W||''}' onkeydown="nx(event,this,'H')" onchange="upd('${name}',${i},'W',this.value)"></td>
+        <td><input class='num' value='${r.H||''}' onkeydown="nx(event,this,'kg')" onchange="upd('${name}',${i},'H',this.value)"></td>
+        <td><input class='num' value='${r.kg||''}' onkeydown="nx(event,this,'L', ${i+1})" onchange="upd('${name}',${i},'kg',this.value)"></td>
+        <td class='center'>${r.m3}</td>
+        <td class='center'><button onclick="delRow('${name}',${i})">✖</button></td>`;
+    } else {
+      tr.innerHTML = `
+        <td class='center'>${i+1}</td>
+        <td><input class='num' value='${r.L||''}' onkeydown="nx(event,this,'W')" onchange="upd('${name}',${i},'L',this.value)"></td>
+        <td><input class='num' value='${r.W||''}' onkeydown="nx(event,this,'H')" onchange="upd('${name}',${i},'W',this.value)"></td>
+        <td><input class='num' value='${r.H||''}' onkeydown="nx(event,this,'kg')" onchange="upd('${name}',${i},'H',this.value)"></td>
+        <td><input class='num' value='${r.kg||''}' onkeydown="nx(event,this,'L', ${i+1})" onchange="upd('${name}',${i},'kg',this.value)"></td>
+        <td class='center'>${r.m3}</td>
+        <td class='center'><button onclick="delRow('${name}',${i})">✖</button></td>`;
+    }
+    tbody.appendChild(tr);
+  });
+  document.getElementById(FOOT[name]).textContent = `点数:${rows.length}　総m³:${total.toFixed(3)}　実重量合計:${totalKg.toFixed(0)}kg`;
+  saveRows(name, rows);
+}
+
+function upd(name, i, key, val){ const rows=loadRows(name); rows[i][key]=val; saveRows(name, rows); renderSheet(name); }
+function nx(e, el, nextKey, nextIndex){ if(e.key==='Enter'){ e.preventDefault(); if(nextKey==='L' && nextIndex){ const table = el.closest('tbody'); const nextRow = table.children[nextIndex]; if(nextRow){ const inp = nextRow.querySelector('input,select'); if(inp) inp.focus(); } } else { el.blur(); } } }
+
+['sanpai','kaden','modori'].forEach(renderSheet);
+
+// ========== 集計 & 料金 ==========
+function buildSummary(){
+  const s = loadRows('sanpai'); const k = loadRows('kaden'); const m = loadRows('modori');
+  const sum = (arr,f)=>arr.reduce((a,b)=>a+(+f(b)||0),0);
+  const s_m3 = sum(s, r=>m3(r.L,r.W,r.H)); const s_kg=sum(s, r=>r.kg);
+  const k_m3 = sum(k, r=>m3(r.L,r.W,r.H)); const k_kg=sum(k, r=>r.kg);
+  const m_m3 = sum(m, r=>m3(r.L,r.W,r.H)); const m_kg=sum(m, r=>r.kg);
+
+  const tbody = $('#sum-body'); if(!tbody) return; tbody.innerHTML='';
+  const row = (name,c,vol,kg)=>`<tr><td>${name}</td><td class='center'>${c}</td><td class='center'>${vol.toFixed(3)}</td><td class='center'>${kg.toFixed(0)}</td></tr>`;
+  tbody.insertAdjacentHTML('beforeend', row('産廃', s.length, s_m3, +s_kg||0));
+  tbody.insertAdjacentHTML('beforeend', row('家電リ', k.length, k_m3, +k_kg||0));
+  tbody.insertAdjacentHTML('beforeend', row('戻り', m.length, m_m3, +m_kg||0));
+
+  $('#sum-count').textContent = s.length + k.length + m.length;
+  $('#sum-m3').textContent = (s_m3 + k_m3 + m_m3).toFixed(3);
+  $('#sum-kg').textContent = ((+s_kg||0)+(+k_kg||0)+(+m_kg||0)).toFixed(0);
+
+  // 料金
+  const feeSanpai = (+(s_kg||0)) * 80; // 産廃料
+  const feeKaden  = (k.length) * 5000; // 家電リ料
+  $('#fees').innerHTML = `産廃料：¥${feeSanpai.toLocaleString()}　／　家電リ料：¥${feeKaden.toLocaleString()}　／　合計：¥${(feeSanpai+feeKaden).toLocaleString()}`;
+
+  autofillDoc();
+}
+buildSummary();
+
+// ========== 帳票フィールド自動反映 ==========
+function fmtDate(iso){ if(!iso) return ''; const d=new Date(iso+'T00:00:00'); return `${d.getFullYear()}年${d.getMonth()+1}月${d.getDate()}日`; }
+function setField(id, v){ const el = document.getElementById(id); if(!el) return; el.innerHTML = v||''; }
+function autofillDoc(){
+  const o = Object.fromEntries(Object.entries(ov).map(([k,el])=>[k, el.value]));
+  const titleMap = { quote: '見　積　書', uke: '請　書', report: '作業完了報告書' };
+  const tEl = document.getElementById('f_title'); if(tEl) tEl.textContent = titleMap[(docSel?docSel.value:'quote')];
+
+  // 宛名（常に <span class="name-uline" id="to_text">… 様</span> で下線を可変表示）
+  const fto = document.getElementById('f_to');
+  if(fto){ fto.innerHTML = `<span id="to_text" class="name-uline">${(o.to? (o.to.trim()+ ' 様') : '＿＿＿＿＿＿＿＿＿＿＿＿ 様')}</span>`; }
+
+  // 日付（見積日を表示）
+  setField('f_date', fmtDate(o.qdate));
+  // 作業名／場所／日程／金額
+  setField('f_value1', o.title);
+  setField('f_value2', o.addr);
+  setField('f_value3', fmtDate(o.work));
+  setField('f_value4', (+(o.amount||0)).toLocaleString('ja-JP',{style:'currency',currency:'JPY'}).replace('￥','¥') + '.-（税込）');
+  // 会社情報
+  setField('f_company', `${o.co_name||''}<br/>${o.co_shop||''} 内<br/>${o.co_address||''}<br/>${o.co_tel||''}`);
+}
+autofillDoc();
+
+// ========== 背景/ロゴ/位置保存 ==========
+$('#bgFile').addEventListener('change', (e)=>{ const f=e.target.files[0]; if(!f) return; const r=new FileReader(); r.onload=()=>{ bgImg.src = r.result; localStorage.setItem(KEY('bg'), r.result); }; r.readAsDataURL(f); });
+$('#useSample').addEventListener('click', async ()=>{ try { const resp = await fetch('logo.png'); if(!resp.ok) throw 0; const blob=await resp.blob(); $('#logo_img').src = URL.createObjectURL(blob); saveLayout(); } catch(e){ alert('同梱の logo.png が見つかりません'); } });
+
+let dragging=null, sx=0, sy=0, ox=0, oy=0; function startDrag(ev){ if(locked) return; dragging=ev.currentTarget; dragging.classList.add('selected'); const r=dragging.getBoundingClientRect(); sx=ev.clientX; sy=ev.clientY; ox=r.left; oy=r.top; ev.preventDefault(); selectField(dragging); }
+function duringDrag(ev){ if(!dragging) return; const dx=ev.clientX-sx, dy=ev.clientY-sy; const pr=page.getBoundingClientRect(); let x=ox+dx-pr.left, y=oy+dy-pr.top; dragging.style.left=x+'px'; dragging.style.top=y+'px'; }
+function endDrag(){ if(!dragging) return; dragging.classList.remove('selected'); saveLayout(); dragging=null; }
+['#overlay .field', '#overlay .sig-box', '#overlay #sig_img', '#overlay #logo_img'].forEach(sel=>{ $$(sel).forEach(el=>{ el.addEventListener('mousedown', startDrag); }); });
+window.addEventListener('mousemove', duringDrag); window.addEventListener('mouseup', endDrag);
+
+function saveLayout(){ const data={ bg: bgImg.src, fields:{}, sigImg: $('#sig_img').src, logo: $('#logo_img').src };
+  $$('#overlay .field').forEach(el=>{ data.fields[el.id] = { html: el.innerHTML, left: el.style.left, top: el.style.top, width: el.style.width, align: el.style.textAlign, fs: el.style.fontSize, fw: el.style.fontWeight, ls: el.style.letterSpacing } });
+  localStorage.setItem(KEY('layout'), JSON.stringify(data)); }
+function restoreLayout(){ const raw=localStorage.getItem(KEY('layout')); if(!raw) return; const data=JSON.parse(raw); if(data.bg) bgImg.src=data.bg; if(data.logo) $('#logo_img').src=data.logo; if(data.sigImg) $('#sig_img').src=data.sigImg; const map=data.fields||{}; Object.keys(map).forEach(id=>{ let el=document.getElementById(id); if(!el){ // 以前なかったidは動的追加
+      el = document.createElement('div'); el.id=id; el.className='field'; el.contentEditable=true; overlay.appendChild(el); attachFieldHandlers(el);
+    }
+    const v=map[id]; el.innerHTML=v.html||el.innerHTML; if(v.left) el.style.left=v.left; if(v.top) el.style.top=v.top; if(v.width) el.style.width=v.width; if(v.align) el.style.textAlign=v.align; if(v.fs) el.style.fontSize=v.fs; if(v.fw) el.style.fontWeight=v.fw; if(v.ls) el.style.letterSpacing=v.ls; }); }
+restoreLayout();
+
+if(docSel){ docSel.addEventListener('change', ()=>{ restoreLayout(); autofillDoc(); }); }
+$('#lockBtn').addEventListener('click', ()=>{ locked=!locked; alert(locked? '位置ロックON' : '位置ロックOFF'); });
+$('#saveBtn').addEventListener('click', ()=>{ saveOverview(); saveLayout(); alert('保存しました'); });
+$('#resetBtn').addEventListener('click', ()=>{ if(!confirm('全データを削除します。よろしいですか？')) return; ['overview','sanpai','kaden','modori'].forEach(k=>localStorage.removeItem(LS_PREFIX+k)); ['layout','bg'].forEach(k=>localStorage.removeItem(KEY(k))); location.reload(); });
+$('#printBtn').addEventListener('click', ()=> window.print());
+
+// ========== 署名 ==========
+// 既存の小パッド
+
+const pad = document.getElementById('sigpad'); if(pad){ const ctx = pad.getContext('2d'); ctx.lineWidth = 2; ctx.lineCap='round'; let drawing=false, lx=0, ly=0;
+  function pos(e){ const r=pad.getBoundingClientRect(); const t=e.touches? e.touches[0]:e; return {x:t.clientX-r.left, y:t.clientY-r.top}; }
+  function down(e){ drawing=true; const p=pos(e); lx=p.x; ly=p.y; e.preventDefault(); }
+  function move(e){ if(!drawing) return; const p=pos(e); ctx.beginPath(); ctx.moveTo(lx,ly); ctx.lineTo(p.x,p.y); ctx.stroke(); lx=p.x; ly=p.y; e.preventDefault(); }
+  function up(){ drawing=false; }
+  pad.addEventListener('mousedown', down); pad.addEventListener('mousemove', move); window.addEventListener('mouseup', up);
+  pad.addEventListener('touchstart', down, {passive:false}); pad.addEventListener('touchmove', move, {passive:false}); window.addEventListener('touchend', up);
+  $('#sigClear').addEventListener('click', ()=>{ ctx.clearRect(0,0,pad.width,pad.height); });
+  $('#sigApply').addEventListener('click', ()=>{ const url = pad.toDataURL('image/png'); $('#sig_img').src = url; saveLayout(); });
+  $('#sigSave').addEventListener('click', ()=>{ const url = pad.toDataURL('image/png'); localStorage.setItem(LS_PREFIX+'signature_saved', url); alert('署名を保存しました'); });
+  $('#sigLoad').addEventListener('click', ()=>{ const url = localStorage.getItem(LS_PREFIX+'signature_saved'); if(url){ $('#sig_img').src = url; saveLayout(); } else { alert('保存済み署名がありません'); } }); }
+
+// 全画面モーダル署名
+const sigModal = document.getElementById('sigModal');
+const padFull = document.getElementById('sigpad_full');
+if(sigModal && padFull){
+  const ctxF = padFull.getContext('2d');
+  ctxF.lineWidth = 3; ctxF.lineCap='round';
+  let drawingF=false, lxF=0, lyF=0;
+  function posF(e){ const r=padFull.getBoundingClientRect(); const t=e.touches? e.touches[0]:e; return {x:t.clientX-r.left, y:t.clientY-r.top}; }
+  function downF(e){ drawingF=true; const p=posF(e); lxF=p.x; lyF=p.y; e.preventDefault(); }
+  function moveF(e){ if(!drawingF) return; const p=posF(e); ctxF.beginPath(); ctxF.moveTo(lxF,lyF); ctxF.lineTo(p.x,p.y); ctxF.stroke(); lxF=p.x; lyF=p.y; e.preventDefault(); }
+  function upF(){ drawingF=false; }
+  padFull.addEventListener('mousedown', downF); padFull.addEventListener('mousemove', moveF); window.addEventListener('mouseup', upF);
+  padFull.addEventListener('touchstart', downF, {passive:false}); padFull.addEventListener('touchmove', moveF, {passive:false}); window.addEventListener('touchend', upF);
+  document.getElementById('sigFullClear').addEventListener('click', ()=> ctxF.clearRect(0,0,padFull.width,padFull.height));
+  document.getElementById('sigFullApply').addEventListener('click', ()=>{ const url = padFull.toDataURL('image/png'); $('#sig_img').src=url; saveLayout(); sigModal.style.display='none'; });
+  document.getElementById('sigFullCancel').addEventListener('click', ()=>{ sigModal.style.display='none'; });
+  // 署名枠/画像をタップで全画面
+  ['sig_box','sig_img'].forEach(id=>{ const el=document.getElementById(id); if(el){ el.style.cursor='pointer'; el.addEventListener('click', ()=>{ ctxF.clearRect(0,0,padFull.width,padFull.height); sigModal.style.display='flex'; }); }});
+}
+
+// ========== 動的テキスト枠 追加/削除 ==========
+function attachFieldHandlers(el){ el.setAttribute('contenteditable','true'); el.addEventListener('mousedown', startDrag); el.addEventListener('click', ()=> selectField(el)); }
+function selectField(el){ $$('#overlay .field').forEach(f=>f.classList.remove('selected')); if(el){ el.classList.add('selected'); } }
+$('#addField').addEventListener('click', ()=>{ const id = 'f_custom_' + Math.random().toString(36).slice(2,8); const el = document.createElement('div'); el.id=id; el.className='field'; el.style.top='20mm'; el.style.left='20mm'; el.innerHTML='新しいテキスト'; overlay.appendChild(el); attachFieldHandlers(el); saveLayout(); });
+$('#delField').addEventListener('click', ()=>{ const sel = $('#overlay .field.selected'); if(!sel){ alert('削除する枠を選択してください'); return; } if(['f_title','f_to','f_date','f_label1','f_value1','f_label2','f_value2','f_label3','f_value3','f_label4','f_value4','f_notes','f_company','f_siglabel'].includes(sel.id)){ if(!confirm('この必須フィールドを本当に削除しますか？')) return; }
+  sel.remove(); saveLayout(); });
+
+// 初期：必須フィールドにクリック選択を付与
+$$('#overlay .field').forEach(attachFieldHandlers);
+
+// ========== タブ切替 ==========
+$$('.tab-btn').forEach(btn=> btn.addEventListener('click', ()=>{ $$('.tab-btn').forEach(b=>b.classList.remove('active')); btn.classList.add('active'); $$('.tab').forEach(t=>t.classList.remove('show')); const id = btn.getAttribute('data-tab'); $(id).classList.add('show'); }));
+</script>
+</body>
+</html>
